@@ -493,3 +493,35 @@ func TestGetAuthorizationPolicyAdditionalPrincipals(t *testing.T) {
 		})
 	}
 }
+
+func TestGetL4AuthorizationPolicySpec(t *testing.T) {
+	t.Run("waypoint in profile namespace", func(t *testing.T) {
+		spec := getL4AuthorizationPolicySpec("test-ns", "test-ns", "waypoint")
+
+		if len(spec.Rules) != 1 {
+			t.Fatalf("Expected 1 rule, got %d", len(spec.Rules))
+		}
+		source := spec.Rules[0].From[0].Source
+		if len(source.Namespaces) != 1 || source.Namespaces[0] != "test-ns" {
+			t.Errorf("Expected namespace test-ns, got %v", source.Namespaces)
+		}
+		if len(source.Principals) != 0 {
+			t.Errorf("Expected no principals, got %v", source.Principals)
+		}
+	})
+
+	t.Run("shared waypoint in another namespace", func(t *testing.T) {
+		spec := getL4AuthorizationPolicySpec("test-ns", "istio-system", "waypoint")
+
+		if len(spec.Rules) != 2 {
+			t.Fatalf("Expected 2 rules, got %d", len(spec.Rules))
+		}
+		if got := spec.Rules[0].From[0].Source.Namespaces; len(got) != 1 || got[0] != "test-ns" {
+			t.Errorf("Expected namespace test-ns, got %v", got)
+		}
+		want := "cluster.local/ns/istio-system/sa/waypoint"
+		if got := spec.Rules[1].From[0].Source.Principals; len(got) != 1 || got[0] != want {
+			t.Errorf("Expected principal %s, got %v", want, got)
+		}
+	})
+}

@@ -943,7 +943,11 @@ func (r *ProfileReconciler) createWaypoint(profileIns *profilev1.Profile) error 
 	return nil
 }
 
-// updateL4AuthorizationPolicy creates L4 AuthorizationPolicy to allow traffic from waypoint to services
+// updateL4AuthorizationPolicy creates L4 AuthorizationPolicy to allow all L4 traffic
+// between workloads in the profile namespace. This covers pod-to-pod traffic
+// (e.g. Spark driver/executor RPC) as well as traffic coming from the waypoint
+// when it lives in the profile namespace. If the waypoint is shared and lives
+// in another namespace, its service account is allowed as well.
 func (r *ProfileReconciler) updateL4AuthorizationPolicy(profileIns *profilev1.Profile) error {
 	logger := r.Log.WithValues("profile", profileIns.Name)
 
@@ -952,28 +956,12 @@ func (r *ProfileReconciler) updateL4AuthorizationPolicy(profileIns *profilev1.Pr
 		waypointNamespace = profileIns.Name
 	}
 
-	waypointPrincipal := fmt.Sprintf("cluster.local/ns/%s/sa/%s", waypointNamespace, r.WaypointName)
-
 	l4Policy := &istioSecurityClient.AuthorizationPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "waypoint-l4-access",
 			Namespace: profileIns.Name,
 		},
-		Spec: istioSecurity.AuthorizationPolicy{
-			Action:   istioSecurity.AuthorizationPolicy_ALLOW,
-			Selector: nil, // Match all workloads in namespace
-			Rules: []*istioSecurity.Rule{
-				{
-					From: []*istioSecurity.Rule_From{
-						{
-							Source: &istioSecurity.Source{
-								Principals: []string{waypointPrincipal},
-							},
-						},
-					},
-				},
-			},
-		},
+		Spec: getL4AuthorizationPolicySpec(profileIns.Name, waypointNamespace, r.WaypointName),
 	}
 
 	if err := controllerutil.SetControllerReference(profileIns, l4Policy, r.Scheme); err != nil {
@@ -1003,6 +991,33 @@ func (r *ProfileReconciler) updateL4AuthorizationPolicy(profileIns *profilev1.Pr
 		}
 	}
 	return nil
+}
+
+// getL4AuthorizationPolicySpec returns the spec of the L4 AuthorizationPolicy,
+// allowing traffic from any workload in the given namespace. When the waypoint
+// lives in a different namespace, its principal is allowed too.
+func getL4AuthorizationPolicySpec(namespace, waypointNamespace, waypointName string) istioSecurity.AuthorizationPolicy {
+	rules := []*istioSecurity.Rule{
+		{
+			From: []*istioSecurity.Rule_From{
+				{Source: &istioSecurity.Source{Namespaces: []string{namespace}}},
+			},
+		},
+	}
+	if waypointNamespace != namespace {
+		waypointPrincipal := fmt.Sprintf("cluster.local/ns/%s/sa/%s", waypointNamespace, waypointName)
+		rules = append(rules, &istioSecurity.Rule{
+			From: []*istioSecurity.Rule_From{
+				{Source: &istioSecurity.Source{Principals: []string{waypointPrincipal}}},
+			},
+		})
+	}
+
+	return istioSecurity.AuthorizationPolicy{
+		Action:   istioSecurity.AuthorizationPolicy_ALLOW,
+		Selector: nil, // Match all workloads in namespace
+		Rules:    rules,
+	}
 }
 
 func GetEnvDefault(variable string, defaultVal string) string {
